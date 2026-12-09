@@ -4,7 +4,11 @@ import { buildPdf } from './pdf.js';
 import * as db from './storage.js';
 import * as drive from './gdrive.js';
 
-const PREVIEW_MAX = 1600; // 화면용 미리보기 이미지 최대 변 길이(px)
+// 메모리 절약: 사진마다 '조정 화면용 미리보기'와 '썸네일' 두 가지를 JPEG 파일 상태로만 들고 있고,
+// 화면에 그릴 때만 꺼내서 쓴다. (아이폰 사파리는 메모리를 많이 쓰면 페이지를 강제로 새로고침함)
+const PREVIEW_MAX = 1200; // 사진 조정 화면용 (한 번에 한 장만 사용)
+const THUMB_MAX = 480;    // 편집 화면·미리보기·결과 화면용
+const THUMB_CACHE = 60;   // 캔버스에 그릴 때 디코딩해 둘 썸네일 개수 상한
 const MAX_CANVAS_PX = 16_000_000; // iOS 캔버스 한도 안쪽
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -16,7 +20,7 @@ const fmt = (v) => String(round1(v));
 
 const state = {
   settings: clone(DEFAULT_SETTINGS),
-  photos: [], // { id, blob, name, w, h, pw, ph, previewBlob, previewUrl, previewImg, t }
+  photos: [], // { id, blob, name, w, h, pw, ph, previewBlob, previewUrl, tw, th, thumbBlob, thumbUrl, t }
   configured: false,
 };
 
@@ -107,32 +111,120 @@ function canvasToBlob(canvas, type, q) {
   return new Promise((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('toBlob 실패'))), type, q));
 }
 
-async function makePreview(blob) {
+/** 이미지를 max 크기 이하로 줄인 캔버스. 다 쓰면 releaseCanvas() 로 꼭 메모리를 돌려줘야 한다 */
+function scaledCanvas(src, w, h, max) {
+  const k = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w * k));
+  c.height = Math.max(1, Math.round(h * k));
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(src, 0, 0, c.width, c.height);
+  return c;
+}
+// 아이폰은 캔버스 메모리 총량 제한이 있어서, 크기를 0으로 만들어 즉시 반납한다
+const releaseCanvas = (c) => { c.width = 0; c.height = 0; };
+// 디코딩된 원본 이미지 메모리를 바로 놓아주기
+const releaseImage = (img) => { if (img) { img.onload = img.onerror = null; img.src = ''; } };
+
+/*
+ * 원본 사진 열기.
+ * <img>로 열면 브라우저가 디코딩한 원본(12MP 사진 한 장에 약 48MB)을 캐시에 계속 들고 있어서
+ * 사진 180장이면 메모리가 수백 MB까지 올라가고 아이폰에서는 페이지가 강제로 새로고침된다.
+ * createImageBitmap 으로 열고 close() 하면 바로 반납된다.
+ * 단, 사진의 회전 정보(EXIF)를 적용하지 않는 브라우저도 있어서 처음에 한 번 확인하고,
+ * 적용하지 않으면 예전 방식(<img>)으로 연다.
+ */
+const ORIENT6_JPEG = '/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDABALDA4MChAODQ4SERATGCgaGBYWGDEjJR0oOjM9PDkzODdASFxOQERXRTc4UG1RV19iZ2hnPk1xeXBkeFxlZ2P/2wBDARESEhgVGC8aGi9jQjhCY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2P/wAARCAABAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDFoooryz7w/9k='; // 2×1 픽셀, '90° 회전' 정보가 든 JPEG
+async function createBitmap(blob) {
+  try { return await createImageBitmap(blob, { imageOrientation: 'from-image' }); }
+  catch (e) { if (e && e.name === 'TypeError') return createImageBitmap(blob); throw e; }
+}
+let bitmapOkPromise = null;
+function bitmapHonorsOrientation() {
+  if (!bitmapOkPromise) bitmapOkPromise = (async () => {
+    if (!window.createImageBitmap) return false;
+    try {
+      const bytes = Uint8Array.from(atob(ORIENT6_JPEG), (ch) => ch.charCodeAt(0));
+      const bm = await createBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+      const ok = bm.width === 1 && bm.height === 2;
+      bm.close();
+      return ok;
+    } catch { return false; }
+  })();
+  return bitmapOkPromise;
+}
+
+/** 원본을 연다 → { img, w, h, release }. 다 쓰면 release() 를 꼭 부른다 */
+async function decodeSource(blob) {
+  if (await bitmapHonorsOrientation()) {
+    try {
+      const bm = await createBitmap(blob);
+      return { img: bm, w: bm.width, h: bm.height, release: () => bm.close() };
+    } catch (e) { /* 이 형식은 비트맵으로 못 엶 → 아래 방식으로 */ }
+  }
   const url = URL.createObjectURL(blob);
   try {
     const img = await loadImage(url);
-    const w = img.naturalWidth, h = img.naturalHeight;
-    if (!w || !h) throw new Error('빈 이미지');
-    const k = Math.min(1, PREVIEW_MAX / Math.max(w, h));
-    const c = document.createElement('canvas');
-    c.width = Math.max(1, Math.round(w * k));
-    c.height = Math.max(1, Math.round(h * k));
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, c.width, c.height);
-    ctx.drawImage(img, 0, 0, c.width, c.height);
-    const previewBlob = await canvasToBlob(c, 'image/jpeg', 0.85);
-    return { w, h, pw: c.width, ph: c.height, previewBlob };
-  } finally {
+    return { img, w: img.naturalWidth, h: img.naturalHeight, release: () => { releaseImage(img); URL.revokeObjectURL(url); } };
+  } catch (e) {
     URL.revokeObjectURL(url);
+    throw e;
   }
 }
 
-async function hydrate(rec) {
-  const previewUrl = URL.createObjectURL(rec.previewBlob);
-  const previewImg = await loadImage(previewUrl);
-  return { ...rec, previewUrl, previewImg };
+async function makePreview(blob) {
+  let src, pc, tc;
+  try {
+    src = await decodeSource(blob);
+    const { w, h } = src;
+    if (!w || !h) throw new Error('빈 이미지');
+    pc = scaledCanvas(src.img, w, h, PREVIEW_MAX);
+    src.release(); src = null; // 원본(수십 MB)은 여기서 바로 놓아준다
+    tc = scaledCanvas(pc, pc.width, pc.height, THUMB_MAX);
+    const previewBlob = await canvasToBlob(pc, 'image/jpeg', 0.85);
+    const thumbBlob = await canvasToBlob(tc, 'image/jpeg', 0.8);
+    return { w, h, pw: pc.width, ph: pc.height, previewBlob, tw: tc.width, th: tc.height, thumbBlob };
+  } finally {
+    if (src) src.release();
+    if (pc) releaseCanvas(pc);
+    if (tc) releaseCanvas(tc);
+  }
 }
+
+/** 저장된 기록 → 화면에서 쓸 객체 (이미지는 디코딩하지 않고 주소만 만든다) */
+function hydrate(rec) {
+  const thumbBlob = rec.thumbBlob || rec.previewBlob; // 예전 버전에서 저장한 사진은 썸네일이 없음
+  return {
+    ...rec,
+    thumbBlob,
+    tw: rec.tw || rec.pw,
+    th: rec.th || rec.ph,
+    previewUrl: URL.createObjectURL(rec.previewBlob),
+    thumbUrl: URL.createObjectURL(thumbBlob),
+  };
+}
+
+function revokePhotoUrls(p) {
+  URL.revokeObjectURL(p.previewUrl);
+  URL.revokeObjectURL(p.thumbUrl);
+  thumbCache.delete(p.id);
+}
+
+// 캔버스(설정 미리보기·결과 화면)에 그릴 썸네일 디코딩 캐시. 오래 안 쓴 것부터 버린다.
+const thumbCache = new Map();
+function getThumb(p) {
+  let e = thumbCache.get(p.id);
+  if (e) { thumbCache.delete(p.id); thumbCache.set(p.id, e); return e; }
+  e = loadImage(p.thumbUrl);
+  e.catch(() => thumbCache.delete(p.id));
+  thumbCache.set(p.id, e);
+  while (thumbCache.size > THUMB_CACHE) thumbCache.delete(thumbCache.keys().next().value);
+  return e;
+}
+const thumbSource = async (p) => ({ img: await getThumb(p) });
 
 function isImageFile(f) {
   return (f.type && f.type.startsWith('image/')) || /\.(jpe?g|png|gif|webp|heic|heif|avif|bmp)$/i.test(f.name || '');
@@ -142,19 +234,22 @@ async function addFiles(fileList) {
   const files = [...fileList].filter(isImageFile);
   if (!files.length) { toast('이미지 파일을 골라주세요'); return 0; }
   let ok = 0, fail = 0;
+  const sub = files.length >= 40 ? '사진이 많으면 시간이 조금 걸려요. 화면을 끄지 말고 기다려주세요.' : '';
   for (let i = 0; i < files.length; i++) {
-    loading(`사진 불러오는 중 ${i + 1} / ${files.length}`);
+    loading(`사진 불러오는 중 ${i + 1} / ${files.length}`, { sub });
     const f = files[i];
     try {
       const pv = await makePreview(f);
       const rec = { id: uid(), blob: f, name: f.name, ...pv, t: defaultTransform() };
       await db.putPhoto(rec);
-      state.photos.push(await hydrate(rec));
+      state.photos.push(hydrate(rec));
       ok++;
     } catch (e) {
       console.warn(e);
       fail++;
     }
+    // 중간에 앱이 꺼져도 그때까지 불러온 사진은 순서대로 남도록
+    if (i % 10 === 9) await persistOrder();
   }
   await persistOrder();
   loading(false);
@@ -168,7 +263,7 @@ const persistSettings = () => db.kvSet('settings', { settings: state.settings, c
 async function removePhoto(idx) {
   const [p] = state.photos.splice(idx, 1);
   if (!p) return;
-  URL.revokeObjectURL(p.previewUrl);
+  revokePhotoUrls(p);
   await db.deletePhoto(p.id);
   await persistOrder();
 }
@@ -368,6 +463,7 @@ function fillForm() {
   });
 }
 
+let previewToken = 0;
 function drawSettingsPreview() {
   const s = draft;
   const L = computeLayout(s);
@@ -380,18 +476,27 @@ function drawSettingsPreview() {
   const maxW = box.clientWidth || 300;
   const maxH = Math.max(160, box.clientHeight || 400);
   const u = Math.min(maxW / L.pageW, maxH / L.pageH);
-  const dpr = window.devicePixelRatio || 1;
-  canvas.width = Math.round(L.pageW * u * dpr);
-  canvas.height = Math.round(L.pageH * u * dpr);
-  canvas.style.width = `${L.pageW * u}px`;
-  canvas.style.height = `${L.pageH * u}px`;
-  const ctx = canvas.getContext('2d');
-  ctx.scale(dpr, dpr);
-  drawPage(ctx, {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  // 썸네일을 불러오는 동안 입력이 또 바뀔 수 있으니, 화면 밖 캔버스에 다 그린 뒤 가장 최근 것만 옮긴다
+  const token = ++previewToken;
+  const off = document.createElement('canvas');
+  off.width = Math.round(L.pageW * u * dpr);
+  off.height = Math.round(L.pageH * u * dpr);
+  const octx = off.getContext('2d');
+  octx.scale(dpr, dpr);
+  drawPage(octx, {
     settings: s, layout: L, photos: state.photos, pageIndex: previewPage, u,
-    getImage: (p) => ({ img: p.previewImg }),
+    getImage: thumbSource,
     placeholders: n ? 0 : L.perPage, showMargins: true,
-  });
+  }).then(() => {
+    if (token === previewToken) {
+      canvas.width = off.width;
+      canvas.height = off.height;
+      canvas.style.width = `${L.pageW * u}px`;
+      canvas.style.height = `${L.pageH * u}px`;
+      canvas.getContext('2d').drawImage(off, 0, 0);
+    }
+  }).catch((e) => console.warn(e)).finally(() => releaseCanvas(off));
 
   $('#preview-pager').hidden = pages <= 1;
   $('#preview-page-label').textContent = `${previewPage + 1} / ${pages} 페이지`;
@@ -478,12 +583,14 @@ function renderEditor() {
     cell.dataset.idx = i;
     place(cell, r);
     const img = document.createElement('img');
-    img.src = ph.previewUrl;
+    img.loading = 'lazy';   // 화면에 보이는 사진만 불러온다
+    img.decoding = 'async';
+    img.src = ph.thumbUrl;
     img.alt = ph.name || '';
     img.draggable = false;
-    img.style.width = `${ph.pw}px`;
-    img.style.height = `${ph.ph}px`;
-    img.style.transform = cssTransform(ph, r.w, r.h, s.fit, u);
+    img.style.width = `${ph.tw}px`;
+    img.style.height = `${ph.th}px`;
+    img.style.transform = cssTransform(ph, r.w, r.h, s.fit, u, ph.tw, ph.th);
     cell.appendChild(img);
     attachPress(cell, {
       onTap: () => openAdjust(i),
@@ -626,7 +733,7 @@ function openAdjust(idx) {
     Object.assign(t, fittedTransform(photo, fw, fh, s.fit));
     zoomEl.min = s.fit === 'cover' && !t.free ? '0' : '-1.2';
     fillEl.checked = !t.free;
-    img.style.transform = cssTransform(photo, fw, fh, s.fit, u);
+    img.style.transform = cssTransform(photo, fw, fh, s.fit, u, photo.pw, photo.ph);
     zoomEl.value = Math.log(t.zoom);
     angleEl.value = t.angle;
     $('#adj-zoom-out', m.el).textContent = `${Math.round(t.zoom * 100)}%`;
@@ -715,9 +822,16 @@ function openAdjust(idx) {
 
 /* ───────────── 결과 / 내보내기 ───────────── */
 
+// 결과 화면: 페이지마다 캔버스를 남겨두면 20페이지만 돼도 수백 MB라서,
+// 캔버스 하나로 돌아가며 그린 뒤 JPEG 이미지로 바꿔서 보여준다.
+let resultToken = 0;
+let resultUrls = [];
 async function showResult() {
   if (!state.photos.length) { toast('사진을 먼저 추가해주세요'); return; }
   show('result');
+  const token = ++resultToken;
+  resultUrls.forEach((url) => URL.revokeObjectURL(url));
+  resultUrls = [];
   const s = state.settings, L = computeLayout(s);
   const pages = pageCount(L, state.photos.length);
   $('#result-title').textContent = `완성! ${pages}페이지`;
@@ -726,19 +840,27 @@ async function showResult() {
   const cssW = Math.min(box.clientWidth || window.innerWidth, 760) - 8;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const u = (cssW * dpr) / L.pageW;
+  const figs = [];
   for (let p = 0; p < pages; p++) {
     const fig = document.createElement('figure');
-    const c = document.createElement('canvas');
-    c.width = Math.round(L.pageW * u);
-    c.height = Math.round(L.pageH * u);
-    c.style.aspectRatio = `${L.pageW} / ${L.pageH}`;
-    fig.appendChild(c);
-    if (pages > 1) fig.insertAdjacentHTML('beforeend', `<figcaption>${p + 1} / ${pages}</figcaption>`);
+    fig.innerHTML = `<div class="result-page" style="aspect-ratio:${L.pageW} / ${L.pageH}"></div>`
+      + (pages > 1 ? `<figcaption>${p + 1} / ${pages}</figcaption>` : '');
     box.appendChild(fig);
-    await drawPage(c.getContext('2d'), {
-      settings: s, layout: L, photos: state.photos, pageIndex: p, u,
-      getImage: (ph) => ({ img: ph.previewImg }),
-    });
+    figs.push(fig.firstElementChild);
+  }
+  const c = document.createElement('canvas');
+  c.width = Math.round(L.pageW * u);
+  c.height = Math.round(L.pageH * u);
+  try {
+    for (let p = 0; p < pages; p++) {
+      if (token !== resultToken) return; // 그리는 도중 화면을 벗어남
+      await drawPage(c.getContext('2d'), { settings: s, layout: L, photos: state.photos, pageIndex: p, u, getImage: thumbSource });
+      const url = URL.createObjectURL(await canvasToBlob(c, 'image/jpeg', 0.88));
+      resultUrls.push(url);
+      figs[p].innerHTML = `<img src="${url}" alt="${p + 1}페이지" loading="lazy" decoding="async">`;
+    }
+  } finally {
+    releaseCanvas(c);
   }
 }
 
@@ -759,18 +881,17 @@ async function renderForExport(type, quality) {
     await drawPage(c.getContext('2d'), {
       settings: s, layout: L, photos: state.photos, pageIndex: p, u,
       getImage: async (ph) => {
-        const url = URL.createObjectURL(ph.blob);
+        // 원본은 한 장씩 열고, 그리고 나면 바로 놓아준다
         try {
-          const img = await loadImage(url);
-          return { img, release: () => URL.revokeObjectURL(url) };
+          return await decodeSource(ph.blob);
         } catch {
-          URL.revokeObjectURL(url);
-          return { img: ph.previewImg };
+          const img = await loadImage(ph.previewUrl);
+          return { img, release: () => releaseImage(img) };
         }
       },
     });
     out.push({ blob: await canvasToBlob(c, type, quality), w: c.width, h: c.height });
-    c.width = c.height = 0;
+    releaseCanvas(c);
   }
   return { pages: out, L };
 }
@@ -925,7 +1046,7 @@ async function restore() {
   const byId = new Map(recs.map((r) => [r.id, r]));
   const ordered = [...order.filter((id) => byId.has(id)).map((id) => byId.get(id)), ...recs.filter((r) => !order.includes(r.id))];
   for (const r of ordered) {
-    try { state.photos.push(await hydrate(r)); } catch (e) { console.warn(e); }
+    try { state.photos.push(hydrate(r)); } catch (e) { console.warn(e); }
   }
   loading(false);
 }
@@ -952,7 +1073,7 @@ function bind() {
   $('#reset-btn').addEventListener('click', async () => {
     const yes = await confirmModal({ title: '새로 만들까요?', body: '지금 작업 중인 사진과 조정 내용이 모두 지워져요. (설정은 유지돼요)', ok: '새로 만들기', danger: true });
     if (!yes) return;
-    state.photos.forEach((p) => URL.revokeObjectURL(p.previewUrl));
+    state.photos.forEach(revokePhotoUrls);
     state.photos = [];
     await db.clearAll();
     await persistSettings();

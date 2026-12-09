@@ -74,11 +74,11 @@ export function drawPhoto(ctx, img, photo, rect, fit, u) {
   ctx.restore();
 }
 
-/** 미리보기 이미지(pw×ph)를 칸 안에 놓는 CSS transform (칸의 좌상단 기준) */
-export function cssTransform(photo, fw, fh, fit, u) {
+/** srcW×srcH 크기로 축소된 이미지(썸네일·미리보기)를 칸 안에 놓는 CSS transform (칸의 좌상단 기준) */
+export function cssTransform(photo, fw, fh, fit, u, srcW, srcH) {
   const p = params(photo, fw, fh, fit, u);
-  const s = p.s * (photo.w / photo.pw);
-  return `translate(${p.cx}px, ${p.cy}px) rotate(${p.rot}deg) scale(${s}) translate(${-photo.pw / 2}px, ${-photo.ph / 2}px)`;
+  const s = p.s * (photo.w / srcW);
+  return `translate(${p.cx}px, ${p.cy}px) rotate(${p.rot}deg) scale(${s}) translate(${-srcW / 2}px, ${-srcH / 2}px)`;
 }
 
 /**

@@ -1,6 +1,6 @@
 // 오프라인에서도 앱이 열리도록 앱 파일을 캐시한다.
 // 파일을 수정해 배포할 때는 VERSION 을 올려주세요.
-const VERSION = 'v2';
+const VERSION = 'v3';
 const CACHE = `travel-collage-${VERSION}`;
 const ASSETS = [
   './', './index.html', './css/style.css', './config.js', './manifest.webmanifest',

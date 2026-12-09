@@ -215,7 +215,8 @@ select:focus, input:focus { outline: 2px solid var(--primary); outline-offset: -
 #view-result { min-height: 100dvh; padding-bottom: calc(150px + var(--safe-b)); }
 .result-pages { max-width: 760px; margin: 0 auto; padding: 16px 4px; display: flex; flex-direction: column; gap: 18px; }
 .result-pages figure { margin: 0; text-align: center; }
-.result-pages canvas { width: 100%; height: auto; display: block; background: #fff; box-shadow: 0 3px 16px rgba(40,30,10,.18); }
+.result-page { width: 100%; background: #fff; box-shadow: 0 3px 16px rgba(40,30,10,.18); }
+.result-page img { width: 100%; height: 100%; display: block; }
 .result-pages figcaption { font-size: 12px; color: var(--muted); margin-top: 6px; }
 .export-bar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
