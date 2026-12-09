@@ -11,7 +11,7 @@ const THUMB_MAX = 480;    // 편집 화면·미리보기·결과 화면용
 const THUMB_CACHE = 60;   // 캔버스에 그릴 때 디코딩해 둘 썸네일 개수 상한
 const MAX_CANVAS_PX = 16_000_000; // iOS 캔버스 한도 안쪽
 
-const APP_VERSION = 'v6';
+const APP_VERSION = 'v7';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -1186,6 +1186,7 @@ async function restore() {
 
 function bind() {
   $$('.js-max-pick').forEach((el) => (el.textContent = MAX_PER_PICK));
+  $('#app-version').textContent = `버전 ${APP_VERSION}${HEIC_MODE ? ' · HEIC 원본 모드' : ''}${MAX_PER_PICK !== DEFAULT_MAX_PER_PICK ? ` · 한도 ${MAX_PER_PICK}장` : ''}`;
   buildSettingsForm();
 
   window.addEventListener('focus', onPickerReturn);
@@ -1257,7 +1258,20 @@ function bind() {
 
 function setupPwa() {
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW 등록 실패', e));
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
+      .then((reg) => reg.update())
+      .catch((e) => console.warn('SW 등록 실패', e));
+    // 새 버전이 설치되면, 작업 중이 아닐 때(시작 화면) 한 번 새로고침해서 바로 적용
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded) return;
+      if (state.view === 'home' && $('#loading').hidden && !waitingPick && !$('#modal-root').children.length) {
+        reloaded = true;
+        diag('새 버전 적용 → 새로고침');
+        location.reload();
+      }
+    });
   }
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   const hint = $('#install-hint');
