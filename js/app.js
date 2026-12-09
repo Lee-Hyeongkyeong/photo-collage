@@ -11,7 +11,7 @@ const THUMB_MAX = 480;    // 편집 화면·미리보기·결과 화면용
 const THUMB_CACHE = 60;   // 캔버스에 그릴 때 디코딩해 둘 썸네일 개수 상한
 const MAX_CANVAS_PX = 16_000_000; // iOS 캔버스 한도 안쪽
 
-const APP_VERSION = 'v5';
+const APP_VERSION = 'v6';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -298,7 +298,7 @@ function openDiag() {
   let lines = [];
   try { lines = JSON.parse(localStorage.getItem(DIAG_KEY) || '[]'); } catch {}
   const mem = navigator.deviceMemory ? `, 메모리 ${navigator.deviceMemory}GB` : '';
-  const head = `버전 ${APP_VERSION} · 한도 ${MAX_PER_PICK}장${mem}\n${navigator.userAgent}`;
+  const head = `버전 ${APP_VERSION} · 한도 ${MAX_PER_PICK}장${HEIC_MODE ? ' · HEIC 원본 모드' : ''}${mem}\n${navigator.userAgent}`;
   const text = `${head}\n\n${lines.join('\n') || '(기록 없음)'}`;
   const m = openModal(`
     <h3>진단 기록</h3>
@@ -343,6 +343,16 @@ const MAX_PER_PICK = (() => {
     return +localStorage.getItem('collage-max-override') || DEFAULT_MAX_PER_PICK;
   } catch { return DEFAULT_MAX_PER_PICK; }
 })();
+// 테스트용: ?heic=1 이면 사진 선택 창에 HEIC 형식도 받는다고 알린다.
+// (아이폰이 JPG로 변환하지 않고 원본 그대로 넘겨주는지, 그래서 실패가 줄어드는지 확인용. ?heic=0 이면 끔)
+const HEIC_MODE = (() => {
+  try {
+    const q = new URLSearchParams(location.search).get('heic');
+    if (q === '1') localStorage.setItem('collage-heic', '1');
+    if (q === '0') localStorage.removeItem('collage-heic');
+    return localStorage.getItem('collage-heic') === '1';
+  } catch { return false; }
+})();
 // 사진 선택 중 페이지가 새로고침됐는지 알아내기 위한 표시.
 // 홈 화면 앱에서는 새로고침 때 sessionStorage가 지워질 수 있어서 localStorage에 둔다.
 const PICK_FLAG = 'collage-pick-started';
@@ -386,13 +396,16 @@ function checkCrashedPick() {
   }
 }
 let pickTimeout;
+let pickOpenedAt = 0;
 function pickFiles(target) {
   pickTarget = target;
   const input = $('#file-input');
   input.value = '';
+  input.accept = HEIC_MODE ? 'image/*,image/heic,image/heif' : 'image/*';
   waitingPick = true;
+  pickOpenedAt = Date.now();
   try { localStorage.setItem(PICK_FLAG, String(Date.now())); } catch {}
-  diag(`사진 선택 창 열기 (${target}, 한도 ${MAX_PER_PICK}장)`);
+  diag(`사진 선택 창 열기 (${target}, 한도 ${MAX_PER_PICK}장${HEIC_MODE ? ', HEIC 원본 모드' : ''})`);
   input.click();
 }
 
@@ -1177,7 +1190,14 @@ function bind() {
 
   window.addEventListener('focus', onPickerReturn);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') onPickerReturn(); });
-  $('#file-input').addEventListener('cancel', () => { diag('선택 창에서 취소됨 (cancel)'); endPickWait(); }); // 선택 창에서 취소
+  // 선택 창에서 취소. 아이폰은 고른 사진 중 한 장이라도 준비에 실패하면(iCloud 내려받기 실패 등)
+  // 사진을 하나도 넘기지 않고 '취소'로 알려준다. 사진을 고르는 데 시간을 들였다면 그 경우일 수 있어서 안내한다.
+  $('#file-input').addEventListener('cancel', () => {
+    const sec = Math.round((Date.now() - pickOpenedAt) / 1000);
+    diag(`선택 창에서 취소됨 (cancel, 선택 창 ${sec}초)`);
+    endPickWait();
+    if (sec >= 4) toast('사진이 안 들어왔나요? 고른 사진 중 iCloud에서 못 받은 사진이 있으면 아이폰이 전체를 취소해요. 조금씩 나눠서 골라보세요.', 8000);
+  });
   $('#loading-close').addEventListener('click', () => { waitingPick = false; clearTimeout(pickTimeout); clearPickFlag(); loading(false); });
   $('#file-input').addEventListener('change', async (e) => {
     waitingPick = false;
