@@ -5,12 +5,13 @@
 //   zoom  : 기본 맞춤 대비 배율
 //   dx,dy : 칸 크기 대비 이동량 (0.1 = 칸 너비의 10%)
 //   q     : 90도 회전 횟수, angle: 미세 회전(도)
+//   free  : true 면 빈 공간이 보여도 자유롭게 이동/축소 (기본 false = 항상 칸을 꽉 채움)
 import { cellRect } from './layout.js';
 
 const RAD = Math.PI / 180;
 
 export function defaultTransform() {
-  return { zoom: 1, dx: 0, dy: 0, q: 0, angle: 0 };
+  return { zoom: 1, dx: 0, dy: 0, q: 0, angle: 0, free: false };
 }
 
 function effDims(photo) {
@@ -27,12 +28,35 @@ export function baseScale(photo, fw, fh, fit) {
   return Math.max((fw * c + fh * s) / iw, (fw * s + fh * c) / ih);
 }
 
+/**
+ * '꽉 채우기'일 때 칸 안에 빈 공간이 생기지 않도록 확대·이동값을 보정한 값을 돌려준다.
+ * 사진을 회전된 좌표축으로 보면, 사진 중심이 움직일 수 있는 범위는 축마다
+ * ±(사진 반폭 − 칸을 그 축에 투영한 반폭) 이다.
+ */
+export function fittedTransform(photo, fw, fh, fit) {
+  const t = { ...photo.t };
+  if (fit !== 'cover' || t.free) return t;
+  if (t.zoom < 1) t.zoom = 1;
+  const R = (t.q * 90 + t.angle) * RAD;
+  const c = Math.cos(R), s = Math.sin(R);
+  const sc = baseScale(photo, fw, fh, fit) * t.zoom;
+  const m1 = Math.max(0, (sc * photo.w) / 2 - (Math.abs(fw / 2 * c) + Math.abs(fh / 2 * s)));
+  const m2 = Math.max(0, (sc * photo.h) / 2 - (Math.abs(fw / 2 * s) + Math.abs(fh / 2 * c)));
+  const dx = t.dx * fw, dy = t.dy * fh;
+  const p1 = Math.min(m1, Math.max(-m1, dx * c + dy * s));
+  const p2 = Math.min(m2, Math.max(-m2, -dx * s + dy * c));
+  t.dx = (p1 * c - p2 * s) / fw;
+  t.dy = (p1 * s + p2 * c) / fh;
+  return t;
+}
+
 function params(photo, fw, fh, fit, u) {
+  const t = fittedTransform(photo, fw, fh, fit);
   return {
-    cx: (fw / 2 + photo.t.dx * fw) * u,
-    cy: (fh / 2 + photo.t.dy * fh) * u,
-    rot: photo.t.q * 90 + photo.t.angle,
-    s: baseScale(photo, fw, fh, fit) * photo.t.zoom * u,
+    cx: (fw / 2 + t.dx * fw) * u,
+    cy: (fh / 2 + t.dy * fh) * u,
+    rot: t.q * 90 + t.angle,
+    s: baseScale(photo, fw, fh, fit) * t.zoom * u,
   };
 }
 

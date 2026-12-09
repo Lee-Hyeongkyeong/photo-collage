@@ -1,5 +1,5 @@
 import { PAPERS, PHOTO_PRESETS, DEFAULT_SETTINGS, computeLayout, cellRect, pageCount } from './layout.js';
-import { drawPage, cssTransform, defaultTransform } from './render.js';
+import { drawPage, cssTransform, defaultTransform, fittedTransform } from './render.js';
 import { buildPdf } from './pdf.js';
 import * as db from './storage.js';
 import * as drive from './gdrive.js';
@@ -39,10 +39,16 @@ function toast(msg, ms = 2800) {
   toastTimer = setTimeout(() => (el.hidden = true), ms);
 }
 
-function loading(text) {
+let loadingCloseTimer;
+function loading(text, { sub = '', closableAfter = 0 } = {}) {
   const el = $('#loading');
+  clearTimeout(loadingCloseTimer);
+  $('#loading-close').hidden = true;
   if (text === false) { el.hidden = true; return; }
   $('#loading-text').textContent = text;
+  $('#loading-sub').hidden = !sub;
+  $('#loading-sub').textContent = sub;
+  if (closableAfter) loadingCloseTimer = setTimeout(() => ($('#loading-close').hidden = false), closableAfter);
   el.hidden = false;
 }
 
@@ -169,11 +175,35 @@ async function removePhoto(idx) {
 
 /* 파일 선택: 어디서 열었는지에 따라 이후 동작이 달라짐 */
 let pickTarget = 'home';
+let waitingPick = false;
+let pickTimeout;
 function pickFiles(target) {
   pickTarget = target;
   const input = $('#file-input');
   input.value = '';
+  waitingPick = true;
   input.click();
+}
+
+// 아이폰에서 iCloud에만 있는 사진을 고르면, 선택 창이 닫힌 뒤 아이폰이 원본을 내려받는 동안
+// 웹앱은 아무 파일도 받지 못한다(이 시간은 앱이 줄일 수 없음). 그 사이 멈춘 것처럼 보이지 않도록 안내를 띄운다.
+function onPickerReturn() {
+  if (!waitingPick) return;
+  setTimeout(() => {
+    if (!waitingPick) return; // 이미 파일이 도착함
+    loading('사진을 가져오는 중…', {
+      sub: 'iCloud에 있는 사진은 아이폰이 먼저 원본을 내려받아서 시간이 걸릴 수 있어요. 화면을 끄지 말고 잠시 기다려주세요.',
+      closableAfter: 5000,
+    });
+    clearTimeout(pickTimeout);
+    pickTimeout = setTimeout(endPickWait, 180_000);
+  }, 400);
+}
+function endPickWait() {
+  if (!waitingPick) return;
+  waitingPick = false;
+  clearTimeout(pickTimeout);
+  loading(false);
 }
 
 async function afterAdded(count) {
@@ -549,6 +579,9 @@ function openAdjust(idx) {
     </div>
     <p class="adj-hint muted">드래그로 이동 · 두 손가락(또는 마우스 휠)으로 확대·회전</p>
     <div class="adj-controls">
+      <label class="check adj-fill" ${s.fit === 'cover' ? '' : 'hidden'}>
+        <input type="checkbox" id="adj-fill"> 빈 공간 없이 꽉 채우기 <span class="muted">(끄면 자유롭게 이동)</span>
+      </label>
       <label class="slider"><span>확대</span><input type="range" id="adj-zoom" min="-1.2" max="1.8" step="0.01"><output id="adj-zoom-out"></output></label>
       <label class="slider"><span>기울기</span><input type="range" id="adj-angle" min="-45" max="45" step="0.5"><output id="adj-angle-out"></output></label>
       <div class="adj-buttons">
@@ -569,6 +602,9 @@ function openAdjust(idx) {
 
   const stage = $('#adj-stage', m.el), frame = $('#adj-frame', m.el), hole = $('#adj-hole', m.el);
   const img = $('#adj-img', m.el), zoomEl = $('#adj-zoom', m.el), angleEl = $('#adj-angle', m.el);
+  const fillEl = $('#adj-fill', m.el);
+  fillEl.checked = !t.free;
+  fillEl.addEventListener('change', () => { t.free = !fillEl.checked; update(); });
   img.src = photo.previewUrl;
   img.style.width = `${photo.pw}px`;
   img.style.height = `${photo.ph}px`;
@@ -586,6 +622,10 @@ function openAdjust(idx) {
   const update = () => {
     t.zoom = Math.min(8, Math.max(0.2, t.zoom));
     t.angle = Math.min(45, Math.max(-45, t.angle));
+    // 꽉 채우기: 가장자리 너머로 끌면 그 자리에 멈추도록 보정값을 바로 반영
+    Object.assign(t, fittedTransform(photo, fw, fh, s.fit));
+    zoomEl.min = s.fit === 'cover' && !t.free ? '0' : '-1.2';
+    fillEl.checked = !t.free;
     img.style.transform = cssTransform(photo, fw, fh, s.fit, u);
     zoomEl.value = Math.log(t.zoom);
     angleEl.value = t.angle;
@@ -642,7 +682,7 @@ function openAdjust(idx) {
   const finish = (save) => {
     window.removeEventListener('resize', layoutStage);
     m.close();
-    if (!save) Object.assign(t, original);
+    if (!save) { for (const k of Object.keys(t)) delete t[k]; Object.assign(t, original); }
     db.updatePhotoTransform(photo.id, { ...t });
     renderEditor();
   };
@@ -765,17 +805,55 @@ async function makeImages(kind) {
   return pages.map((pg, i) => new File([pg.blob], `${base}${pages.length > 1 ? `_${i + 1}` : ''}.${kind}`, { type }));
 }
 
+// 휴대폰(특히 아이폰)에서는 <a download> 로 받으면 사파리 미리보기로 열리고,
+// 거기서 공유하면 파일과 함께 blob: 주소까지 같이 보내진다.
+// 그래서 휴대폰에서는 파일만 담아 공유 시트를 바로 연다. (파일에 저장·인쇄·카톡 모두 여기서 가능)
+const isTouchDevice = () => matchMedia('(pointer: coarse)').matches;
+const canShareFiles = (files) => !!(navigator.share && navigator.canShare && navigator.canShare({ files }));
+
+async function shareFiles(files) {
+  try {
+    await navigator.share({ files }); // 제목·텍스트·URL은 넣지 않는다 → 파일만 전달
+    return true;
+  } catch (err) {
+    if (err.name !== 'AbortError') toast('공유하지 못했어요: ' + err.message, 4000);
+    return false;
+  }
+}
+
+/** 공유 시트는 사용자의 탭 직후에만 열 수 있어서, 파일 준비가 끝나면 한 번 더 누르게 한다 */
+function readyModal(files, { title, body, button, cls = 'primary' }) {
+  const m = openModal(`
+    <h3>${title}</h3>
+    <p class="muted">${body}</p>
+    <div class="modal-actions">
+      <button class="btn ghost" data-a="close">닫기</button>
+      <button class="btn ${cls}" data-a="go">${button}</button>
+    </div>`, 'small');
+  m.el.querySelector('[data-a="close"]').onclick = m.close;
+  m.el.querySelector('[data-a="go"]').onclick = async () => { if (await shareFiles(files)) m.close(); };
+  return m;
+}
+
 async function doExport(kind) {
   try {
     if (kind === 'share') return openShare();
+    const files = kind === 'pdf' ? [await makePdf()] : await makeImages(kind);
+    loading(false);
+    if (isTouchDevice() && canShareFiles(files)) {
+      readyModal(files, {
+        title: `${kind.toUpperCase()} 준비 완료!`,
+        body: kind === 'pdf'
+          ? '아래 버튼을 누른 뒤 <b>“파일에 저장”</b>하거나, <b>프린트</b>를 눌러 바로 인쇄하세요. 인쇄할 때는 크기를 <b>100%</b>로 두세요.'
+          : `${files.length}장 · 아래 버튼을 누른 뒤 <b>“이미지 저장”</b>을 고르면 사진 앱에 저장돼요.`,
+        button: kind === 'pdf' ? '저장 / 인쇄하기' : '저장하기',
+      });
+      return;
+    }
     if (kind === 'pdf') {
-      const f = await makePdf();
-      loading(false);
-      download(f, f.name);
+      download(files[0], files[0].name);
       toast('PDF를 저장했어요. 인쇄할 때 “실제 크기(100%)”로 출력하세요!', 4500);
     } else {
-      const files = await makeImages(kind);
-      loading(false);
       for (let i = 0; i < files.length; i++) {
         download(files[i], files[i].name);
         if (i < files.length - 1) await new Promise((r) => setTimeout(r, 400));
@@ -815,23 +893,16 @@ function openShare() {
     try {
       const files = a === 'pdf' ? [await makePdf()] : await makeImages('jpg');
       loading(false);
-      if (navigator.canShare && !navigator.canShare({ files })) {
-        m.close();
+      m.close();
+      if (!canShareFiles(files)) {
         toast('이 기기에서는 파일 공유가 안 돼요. 저장 후 카카오톡에서 보내주세요.', 4000);
         return;
       }
-      // 공유 창은 사용자의 탭 직후에만 열 수 있어서, 준비가 끝나면 한 번 더 누르게 한다.
-      m.el.innerHTML = `
-        <h3>공유 준비 완료!</h3>
-        <p class="muted">${files.length}개 파일 · 아래 버튼을 누르고 카카오톡을 선택하세요.</p>
-        <div class="modal-actions">
-          <button class="btn ghost" data-a="close">닫기</button>
-          <button class="btn kakao" data-a="go">공유하기</button>
-        </div>`;
-      m.el.querySelector('[data-a="go"]').onclick = async () => {
-        try { await navigator.share({ files, title: '여행 노트 콜라주' }); m.close(); }
-        catch (err) { if (err.name !== 'AbortError') toast('공유하지 못했어요: ' + err.message); }
-      };
+      readyModal(files, {
+        title: '공유 준비 완료!',
+        body: `${files.length}개 파일 · 아래 버튼을 누르고 <b>카카오톡</b>을 선택하세요.`,
+        button: '공유하기', cls: 'kakao',
+      });
     } catch (err) {
       loading(false);
       toast('준비 중 오류가 났어요: ' + err.message, 4000);
@@ -862,7 +933,13 @@ async function restore() {
 function bind() {
   buildSettingsForm();
 
+  window.addEventListener('focus', onPickerReturn);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') onPickerReturn(); });
+  $('#file-input').addEventListener('cancel', endPickWait); // 선택 창에서 취소
+  $('#loading-close').addEventListener('click', () => { waitingPick = false; clearTimeout(pickTimeout); loading(false); });
   $('#file-input').addEventListener('change', async (e) => {
+    waitingPick = false;
+    clearTimeout(pickTimeout);
     const n = await addFiles(e.target.files);
     if (pickTarget === 'editor' && state.view === 'editor') { renderEditor(); if (n) toast(`${n}장을 추가했어요`); }
     else await afterAdded(n);
