@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#2f6f62">
+  <meta name="description" content="여행 노트용 사진을 같은 크기로 맞춰 콜라주로 만들고 PDF로 바로 프린트하세요.">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="사진 콜라주">
+  <title>여행 노트 사진 콜라주</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<!-- 1. 시작 / 업로드 -->
+<section id="view-home" class="view">
+  <div class="home">
+    <div class="brand">
+      <img src="icons/icon.svg" alt="" width="56" height="56">
+      <h1>여행 노트 사진 콜라주</h1>
+      <p>사진을 같은 크기로 맞춰 한 장에 모으고,<br>PDF로 저장해서 바로 프린트하세요.</p>
+    </div>
+
+    <div id="resume-card" class="card resume" hidden>
+      <div>
+        <strong>작업 중인 콜라주가 있어요</strong>
+        <span id="resume-info" class="muted"></span>
+      </div>
+      <div class="row gap">
+        <button id="resume-btn" class="btn primary">이어서 편집</button>
+        <button id="reset-btn" class="btn ghost">새로 만들기</button>
+      </div>
+    </div>
+
+    <div id="upload-area" class="upload">
+      <label id="drop-zone" class="drop-zone" tabindex="0">
+        <span class="drop-icon" aria-hidden="true">＋</span>
+        <strong>사진 선택하기</strong>
+        <span class="muted">여러 장을 한 번에 고를 수 있어요 · PC에서는 끌어다 놓아도 돼요</span>
+      </label>
+      <button id="drive-btn" class="btn outline wide">
+        <svg width="18" height="18" viewBox="0 0 87.3 78" aria-hidden="true"><path fill="#0066da" d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8H0c0 1.55.4 3.1 1.2 4.5z"/><path fill="#00ac47" d="M43.65 25 29.9 1.2c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44A9 9 0 0 0 0 53h27.5z"/><path fill="#ea4335" d="M73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5H59.8l5.85 11.5z"/><path fill="#00832d" d="M43.65 25 57.4 1.2C56.05.4 54.5 0 52.9 0H34.4c-1.6 0-3.15.45-4.5 1.2z"/><path fill="#2684fc" d="M59.8 53H27.5L13.75 76.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z"/><path fill="#ffba00" d="M73.4 26.5 60.7 4.5c-.8-1.4-1.95-2.5-3.3-3.3L43.65 25 59.8 53h27.45c0-1.55-.4-3.1-1.2-4.5z"/></svg>
+        구글 드라이브에서 가져오기
+      </button>
+    </div>
+    <p class="install-hint muted" id="install-hint" hidden></p>
+  </div>
+</section>
+
+<!-- 2. 설정 -->
+<section id="view-settings" class="view" hidden>
+  <header class="topbar">
+    <button class="icon-btn" id="settings-back" aria-label="뒤로">
+      <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <h2>콜라주 설정</h2>
+    <span class="spacer"></span>
+    <button class="text-btn" id="settings-reset">기본값</button>
+  </header>
+
+  <div class="settings-layout">
+    <aside class="preview-pane">
+      <div class="preview-box"><canvas id="settings-preview"></canvas></div>
+      <div class="pager" id="preview-pager" hidden>
+        <button class="icon-btn sm" data-dir="-1" aria-label="이전 페이지"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <span id="preview-page-label"></span>
+        <button class="icon-btn sm" data-dir="1" aria-label="다음 페이지"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+      </div>
+      <p id="layout-info" class="layout-info"></p>
+      <p id="layout-warn" class="warn" hidden></p>
+    </aside>
+
+    <form id="settings-form" class="settings-form" onsubmit="return false">
+      <fieldset class="card">
+        <legend>PDF 용지</legend>
+        <label class="field">
+          <span>크기</span>
+          <select id="s-paper"></select>
+        </label>
+        <div class="row gap" id="custom-paper" hidden>
+          <label class="num"><span>가로</span><input id="s-cw" type="number" step="0.1" min="3" inputmode="decimal"><em>cm</em></label>
+          <label class="num"><span>세로</span><input id="s-ch" type="number" step="0.1" min="3" inputmode="decimal"><em>cm</em></label>
+        </div>
+        <div class="field">
+          <span>방향</span>
+          <div class="seg" data-name="orientation">
+            <button type="button" data-value="portrait">세로</button>
+            <button type="button" data-value="landscape">가로</button>
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset class="card">
+        <legend>사진 크기</legend>
+        <div class="row gap align-end">
+          <label class="num"><span>가로</span><input id="s-pw" type="number" step="0.1" min="0.5" inputmode="decimal"><em>cm</em></label>
+          <button type="button" id="swap-photo" class="icon-btn" title="가로·세로 바꾸기" aria-label="가로 세로 바꾸기">
+            <svg viewBox="0 0 24 24"><path d="M7 7h13m-4-4 4 4-4 4M17 17H4m4-4-4 4 4 4"/></svg>
+          </button>
+          <label class="num"><span>세로</span><input id="s-ph" type="number" step="0.1" min="0.5" inputmode="decimal"><em>cm</em></label>
+        </div>
+        <div class="chips" id="photo-presets"></div>
+      </fieldset>
+
+      <fieldset class="card">
+        <legend>여백</legend>
+        <label class="check"><input type="checkbox" id="s-mlink"> 상하좌우 모두 같게</label>
+        <div class="margin-grid">
+          <label class="num m-top"><span>위</span><input id="m-top" type="number" step="0.1" min="0" inputmode="decimal"><em>cm</em></label>
+          <label class="num m-left"><span>왼쪽</span><input id="m-left" type="number" step="0.1" min="0" inputmode="decimal"><em>cm</em></label>
+          <div class="m-paper" aria-hidden="true"></div>
+          <label class="num m-right"><span>오른쪽</span><input id="m-right" type="number" step="0.1" min="0" inputmode="decimal"><em>cm</em></label>
+          <label class="num m-bottom"><span>아래</span><input id="m-bottom" type="number" step="0.1" min="0" inputmode="decimal"><em>cm</em></label>
+        </div>
+      </fieldset>
+
+      <fieldset class="card">
+        <legend>사진 간격</legend>
+        <label class="num"><span>간격</span><input id="s-gap" type="number" step="0.1" min="0" inputmode="decimal"><em>cm</em></label>
+        <p class="hint">0이면 사진끼리 딱 붙어요. 음수는 넣을 수 없어요.</p>
+      </fieldset>
+
+      <fieldset class="card">
+        <legend>추가 옵션</legend>
+        <label class="field">
+          <span>배치 정렬</span>
+          <select id="s-align">
+            <option value="top-center">위쪽 · 가로 가운데</option>
+            <option value="center">정가운데</option>
+            <option value="top-left">왼쪽 위 (여백에 딱 맞춤)</option>
+          </select>
+        </label>
+        <div class="field">
+          <span>사진 맞춤</span>
+          <div class="seg" data-name="fit">
+            <button type="button" data-value="cover">칸 꽉 채우기</button>
+            <button type="button" data-value="contain">사진 전체 보이기</button>
+          </div>
+        </div>
+        <label class="field">
+          <span>자르기 선</span>
+          <select id="s-guides">
+            <option value="none">없음</option>
+            <option value="outline">사진 테두리에 얇은 선</option>
+            <option value="marks">바깥에 재단 표시(크롭마크)</option>
+          </select>
+        </label>
+      </fieldset>
+    </form>
+  </div>
+
+  <footer class="bottombar">
+    <button id="settings-cancel" class="btn ghost">취소</button>
+    <button id="settings-apply" class="btn primary">콜라주 만들기</button>
+  </footer>
+</section>
+
+<!-- 3. 편집 -->
+<section id="view-editor" class="view" hidden>
+  <header class="topbar">
+    <button class="icon-btn" id="editor-home" aria-label="처음 화면">
+      <svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></svg>
+    </button>
+    <h2 id="editor-title">편집</h2>
+    <span class="spacer"></span>
+    <button class="btn small outline" id="editor-settings">
+      <svg viewBox="0 0 24 24" width="16" height="16"><path d="M4 6h10m4 0h2M4 12h4m4 0h8M4 18h12m4 0h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+      설정
+    </button>
+  </header>
+  <p class="editor-hint">사진을 <b>탭</b>하면 위치·크기·회전 조정 · <b>꾹</b> 누르면 삭제</p>
+  <div id="pages" class="pages"></div>
+  <button id="save-btn" class="fab">
+    <svg viewBox="0 0 24 24" width="20" height="20"><path d="M5 12l5 5 9-10"/></svg>
+    저장
+  </button>
+</section>
+
+<!-- 4. 결과 -->
+<section id="view-result" class="view" hidden>
+  <header class="topbar">
+    <button class="icon-btn" id="result-back" aria-label="편집으로 돌아가기">
+      <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>
+    </button>
+    <h2 id="result-title">완성!</h2>
+    <span class="spacer"></span>
+  </header>
+  <div id="result-pages" class="result-pages"></div>
+  <footer class="export-bar">
+    <label class="quality">
+      <span>인쇄 품질</span>
+      <select id="export-dpi">
+        <option value="300">고화질 (300dpi)</option>
+        <option value="200">표준 (200dpi)</option>
+        <option value="150">가볍게 (150dpi)</option>
+      </select>
+    </label>
+    <div class="export-buttons">
+      <button class="btn primary" data-export="pdf">PDF로 내보내기</button>
+      <button class="btn outline" data-export="jpg">JPG</button>
+      <button class="btn outline" data-export="png">PNG</button>
+      <button class="btn kakao" data-export="share">
+        <svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" stroke="none" d="M12 3C6.5 3 2 6.6 2 11c0 2.8 1.9 5.3 4.7 6.7l-1 3.6c-.1.3.3.6.6.4l4.3-2.8c.5.1.9.1 1.4.1 5.5 0 10-3.6 10-8S17.5 3 12 3z"/></svg>
+        카톡 공유
+      </button>
+    </div>
+  </footer>
+</section>
+
+<div id="modal-root"></div>
+<div id="loading" class="loading" hidden><div class="spinner"></div><p id="loading-text">처리 중…</p></div>
+<div id="toast" class="toast" hidden></div>
+<input type="file" id="file-input" accept="image/*" multiple hidden>
+
+<script src="config.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

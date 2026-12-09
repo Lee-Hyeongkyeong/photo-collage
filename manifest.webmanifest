@@ -1,0 +1,17 @@
+{
+  "name": "여행 노트 사진 콜라주",
+  "short_name": "사진 콜라주",
+  "description": "여행 사진을 같은 크기로 맞춰 콜라주로 만들고 PDF로 바로 프린트",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f5f1ea",
+  "theme_color": "#2f6f62",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
