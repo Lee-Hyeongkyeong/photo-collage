@@ -11,6 +11,8 @@ const THUMB_MAX = 480;    // 편집 화면·미리보기·결과 화면용
 const THUMB_CACHE = 60;   // 캔버스에 그릴 때 디코딩해 둘 썸네일 개수 상한
 const MAX_CANVAS_PX = 16_000_000; // iOS 캔버스 한도 안쪽
 
+const APP_VERSION = 'v5';
+
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const clone = (o) => JSON.parse(JSON.stringify(o));
@@ -246,13 +248,16 @@ async function addFiles(fileList) {
       ok++;
     } catch (e) {
       console.warn(e);
+      diag(`  ${i + 1}번째 사진 실패: ${f.type || '형식 모름'} · ${e && e.message}`);
       fail++;
     }
+    if (i % 5 === 4 || i === files.length - 1) diag(`  불러오는 중 ${i + 1} / ${files.length}`);
     // 중간에 앱이 꺼져도 그때까지 불러온 사진은 순서대로 남도록
     if (i % 10 === 9) await persistOrder();
   }
   await persistOrder();
   loading(false);
+  diag(`불러오기 끝: 성공 ${ok}장, 실패 ${fail}장`);
   if (fail) toast(`${fail}장은 열 수 없었어요. (HEIC 등은 JPG로 바꿔서 올려주세요)`, 4000);
   return ok;
 }
@@ -268,6 +273,54 @@ async function removePhoto(idx) {
   await persistOrder();
 }
 
+/* ───── 진단 기록 ─────
+ * 아이폰에서만 생기는 문제를 확인하려고, 사진 선택 과정에서 일어난 일을 기기에 남긴다.
+ * (앱이 강제로 다시 시작돼도 남도록 localStorage에 저장, 최근 150줄만 보관. 외부로 보내지 않음)
+ */
+const DIAG_KEY = 'collage-diag';
+function diag(msg) {
+  try {
+    const d = new Date();
+    const ts = `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${d.toTimeString().slice(0, 8)}`;
+    const a = JSON.parse(localStorage.getItem(DIAG_KEY) || '[]');
+    a.push(`${ts} ${msg}`);
+    localStorage.setItem(DIAG_KEY, JSON.stringify(a.slice(-150)));
+  } catch {}
+}
+function describeFiles(list) {
+  const files = [...list];
+  const types = {};
+  let bytes = 0;
+  for (const f of files) { types[f.type || '형식 모름'] = (types[f.type || '형식 모름'] || 0) + 1; bytes += f.size || 0; }
+  return `${files.length}장, ${(bytes / 1048576).toFixed(1)}MB, ${Object.entries(types).map(([k, v]) => `${k} ${v}장`).join(', ')}`;
+}
+function openDiag() {
+  let lines = [];
+  try { lines = JSON.parse(localStorage.getItem(DIAG_KEY) || '[]'); } catch {}
+  const mem = navigator.deviceMemory ? `, 메모리 ${navigator.deviceMemory}GB` : '';
+  const head = `버전 ${APP_VERSION} · 한도 ${MAX_PER_PICK}장${mem}\n${navigator.userAgent}`;
+  const text = `${head}\n\n${lines.join('\n') || '(기록 없음)'}`;
+  const m = openModal(`
+    <h3>진단 기록</h3>
+    <p class="muted">사진이 안 올라갈 때 이 내용을 복사해서 보내주시면 원인을 찾는 데 도움이 돼요. 사진 내용은 기록되지 않아요.</p>
+    <pre class="diag-log"></pre>
+    <div class="modal-actions">
+      <button class="btn ghost" data-a="clear">지우기</button>
+      <button class="btn ghost" data-a="close">닫기</button>
+      <button class="btn primary" data-a="copy">복사</button>
+    </div>`, 'small');
+  m.el.querySelector('.diag-log').textContent = text;
+  m.el.addEventListener('click', async (e) => {
+    const a = e.target.closest('[data-a]')?.dataset.a;
+    if (a === 'close') m.close();
+    if (a === 'clear') { try { localStorage.removeItem(DIAG_KEY); } catch {} m.el.querySelector('.diag-log').textContent = head + '\n\n(기록 없음)'; }
+    if (a === 'copy') {
+      try { await navigator.clipboard.writeText(text); toast('복사했어요'); }
+      catch { const r = document.createRange(); r.selectNodeContents(m.el.querySelector('.diag-log')); getSelection().removeAllRanges(); getSelection().addRange(r); toast('길게 눌러 복사해주세요'); }
+    }
+  });
+}
+
 /* 파일 선택: 어디서 열었는지에 따라 이후 동작이 달라짐 */
 let pickTarget = 'home';
 let waitingPick = false;
@@ -277,8 +330,22 @@ let waitingPick = false;
  * 아이폰은 사진을 너무 많이 고르면(약 180장 이상에서 확인) 사진을 앱에 넘겨주기 전에 실패하거나
  * 페이지를 새로고침해 버리고, 이 단계는 앱이 알 수도 막을 수도 없다. 그래서 넉넉하게 50장으로 제한한다.
  */
-const MAX_PER_PICK = 50;
-const PICK_FLAG = 'collage-pick-started'; // 사진 선택 중 페이지가 새로고침됐는지 알아내기 위한 표시
+// 아이폰에서 23장은 됐고 48장은 실패 → 일단 20장. 정확한 한도는 진단 기록으로 확인 중.
+// 테스트용으로 주소 뒤에 ?max=30 처럼 붙이면 그 기기에서만 한도가 바뀐다 (다시 ?max=0 이면 기본값).
+const DEFAULT_MAX_PER_PICK = 20;
+const MAX_PER_PICK = (() => {
+  try {
+    const q = new URLSearchParams(location.search).get('max');
+    if (q !== null) {
+      if (+q > 0) localStorage.setItem('collage-max-override', String(Math.floor(+q)));
+      else localStorage.removeItem('collage-max-override');
+    }
+    return +localStorage.getItem('collage-max-override') || DEFAULT_MAX_PER_PICK;
+  } catch { return DEFAULT_MAX_PER_PICK; }
+})();
+// 사진 선택 중 페이지가 새로고침됐는지 알아내기 위한 표시.
+// 홈 화면 앱에서는 새로고침 때 sessionStorage가 지워질 수 있어서 localStorage에 둔다.
+const PICK_FLAG = 'collage-pick-started';
 
 function tooManyModal(count) {
   const m = openModal(`
@@ -299,21 +366,23 @@ function checkPickCount(fileList) {
 }
 
 function clearPickFlag() {
-  try { sessionStorage.removeItem(PICK_FLAG); } catch {}
+  try { localStorage.removeItem(PICK_FLAG); } catch {}
 }
 
 /** 사진을 고르던 중 페이지가 새로고침됐다면(사진을 너무 많이 고른 경우) 안내한다 */
 function checkCrashedPick() {
   let started = 0;
-  try { started = +sessionStorage.getItem(PICK_FLAG) || 0; } catch {}
+  try { started = +localStorage.getItem(PICK_FLAG) || 0; } catch {}
   clearPickFlag();
   if (started && Date.now() - started < 10 * 60_000) {
+    diag('⚠️ 사진 선택 중에 페이지가 다시 시작됨');
     const m = openModal(`
       <h3>사진을 불러오지 못했어요</h3>
       <p class="muted">한 번에 사진을 너무 많이 고르면 휴대폰이 사진을 넘겨주다가 앱이 다시 시작될 수 있어요.</p>
       <p class="muted">한 번에 <b>${MAX_PER_PICK}장 이하</b>로 나눠서 골라주세요. 편집 화면의 <b>＋</b>로 계속 추가할 수 있어요.</p>
-      <div class="modal-actions"><button class="btn primary" data-a="ok">알겠어요</button></div>`, 'small');
-    m.el.querySelector('[data-a]').onclick = m.close;
+      <div class="modal-actions"><button class="btn ghost" data-a="diag">진단 기록</button><button class="btn primary" data-a="ok">알겠어요</button></div>`, 'small');
+    m.el.querySelector('[data-a="ok"]').onclick = m.close;
+    m.el.querySelector('[data-a="diag"]').onclick = () => { m.close(); openDiag(); };
   }
 }
 let pickTimeout;
@@ -322,7 +391,8 @@ function pickFiles(target) {
   const input = $('#file-input');
   input.value = '';
   waitingPick = true;
-  try { sessionStorage.setItem(PICK_FLAG, String(Date.now())); } catch {}
+  try { localStorage.setItem(PICK_FLAG, String(Date.now())); } catch {}
+  diag(`사진 선택 창 열기 (${target}, 한도 ${MAX_PER_PICK}장)`);
   input.click();
 }
 
@@ -330,6 +400,7 @@ function pickFiles(target) {
 // 웹앱은 아무 파일도 받지 못한다(이 시간은 앱이 줄일 수 없음). 그 사이 멈춘 것처럼 보이지 않도록 안내를 띄운다.
 function onPickerReturn() {
   if (!waitingPick) return;
+  diag('선택 창 닫힘 → 앱으로 돌아옴, 사진 기다리는 중');
   setTimeout(() => {
     if (!waitingPick) return; // 이미 파일이 도착함
     loading('사진을 가져오는 중…', {
@@ -1106,13 +1177,14 @@ function bind() {
 
   window.addEventListener('focus', onPickerReturn);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') onPickerReturn(); });
-  $('#file-input').addEventListener('cancel', endPickWait); // 선택 창에서 취소
+  $('#file-input').addEventListener('cancel', () => { diag('선택 창에서 취소됨 (cancel)'); endPickWait(); }); // 선택 창에서 취소
   $('#loading-close').addEventListener('click', () => { waitingPick = false; clearTimeout(pickTimeout); clearPickFlag(); loading(false); });
   $('#file-input').addEventListener('change', async (e) => {
     waitingPick = false;
     clearTimeout(pickTimeout);
     clearPickFlag();
     loading(false);
+    diag(`사진 도착: ${describeFiles(e.target.files)}`);
     if (!checkPickCount(e.target.files)) return;
     const n = await addFiles(e.target.files);
     if (pickTarget === 'editor' && state.view === 'editor') { renderEditor(); if (n) toast(`${n}장을 추가했어요`); }
@@ -1121,6 +1193,7 @@ function bind() {
   $('#drop-zone').addEventListener('click', (e) => { e.preventDefault(); pickFiles('home'); });
   $('#drop-zone').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pickFiles('home'); } });
   $('#drive-btn').addEventListener('click', importFromDrive);
+  $('#diag-btn').addEventListener('click', openDiag);
 
   $('#resume-btn').addEventListener('click', () => (state.configured ? show('editor') : openSettings('new')));
   $('#reset-btn').addEventListener('click', async () => {
@@ -1183,6 +1256,12 @@ function setupPwa() {
 }
 
 (async function init() {
+  const nav = performance.getEntriesByType && performance.getEntriesByType('navigation')[0];
+  diag(`앱 시작 (${nav ? nav.type : '?'}${matchMedia('(display-mode: standalone)').matches || navigator.standalone ? ', 홈 화면 앱' : ', 브라우저'})`);
+  window.addEventListener('error', (e) => diag(`오류: ${e.message}`));
+  window.addEventListener('unhandledrejection', (e) => diag(`오류: ${e.reason && (e.reason.message || e.reason)}`));
+  window.addEventListener('pagehide', () => diag('페이지 숨김/종료 (pagehide)'));
+  document.addEventListener('visibilitychange', () => diag(`화면 ${document.visibilityState === 'visible' ? '보임' : '가려짐'}`));
   bind();
   setupPwa();
   drive.preload()?.catch(() => {});
