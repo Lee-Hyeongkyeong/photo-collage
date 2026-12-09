@@ -73,10 +73,15 @@ function openPicker(accessToken) {
 }
 
 /** 사진을 골라 File[] 로 돌려준다 */
-export async function pickFromDrive(onProgress) {
+export async function pickFromDrive(onProgress, maxCount = Infinity) {
   await preload();
   const t = await getToken();
   const docs = await openPicker(t);
+  if (docs.length > maxCount) {
+    const err = new Error('too-many');
+    err.count = docs.length;
+    throw err;
+  }
   const files = [];
   for (let i = 0; i < docs.length; i++) {
     const d = docs[i];

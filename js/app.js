@@ -271,12 +271,58 @@ async function removePhoto(idx) {
 /* 파일 선택: 어디서 열었는지에 따라 이후 동작이 달라짐 */
 let pickTarget = 'home';
 let waitingPick = false;
+
+/*
+ * 한 번에 고를 수 있는 사진 수.
+ * 아이폰은 사진을 너무 많이 고르면(약 180장 이상에서 확인) 사진을 앱에 넘겨주기 전에 실패하거나
+ * 페이지를 새로고침해 버리고, 이 단계는 앱이 알 수도 막을 수도 없다. 그래서 넉넉하게 50장으로 제한한다.
+ */
+const MAX_PER_PICK = 50;
+const PICK_FLAG = 'collage-pick-started'; // 사진 선택 중 페이지가 새로고침됐는지 알아내기 위한 표시
+
+function tooManyModal(count) {
+  const m = openModal(`
+    <h3>한 번에 ${MAX_PER_PICK}장까지 올릴 수 있어요</h3>
+    <p class="muted">${count ? `<b>${count}장</b>을 고르셨어요. ` : ''}사진이 너무 많으면 휴대폰이 사진을 넘겨주다가 멈출 수 있어서,
+    한 번에 <b>${MAX_PER_PICK}장 이하</b>로 나눠서 골라주세요.</p>
+    <p class="muted">먼저 올린 뒤 편집 화면 마지막 칸의 <b>＋</b>를 눌러 계속 추가하면 돼요. 전체 장수에는 제한이 없어요.</p>
+    <div class="modal-actions"><button class="btn primary" data-a="ok">알겠어요</button></div>`, 'small');
+  m.el.querySelector('[data-a]').onclick = m.close;
+}
+
+/** 고른 파일 수가 한도를 넘으면 경고하고 false */
+function checkPickCount(fileList) {
+  const n = [...fileList].filter(isImageFile).length;
+  if (n <= MAX_PER_PICK) return true;
+  tooManyModal(n);
+  return false;
+}
+
+function clearPickFlag() {
+  try { sessionStorage.removeItem(PICK_FLAG); } catch {}
+}
+
+/** 사진을 고르던 중 페이지가 새로고침됐다면(사진을 너무 많이 고른 경우) 안내한다 */
+function checkCrashedPick() {
+  let started = 0;
+  try { started = +sessionStorage.getItem(PICK_FLAG) || 0; } catch {}
+  clearPickFlag();
+  if (started && Date.now() - started < 10 * 60_000) {
+    const m = openModal(`
+      <h3>사진을 불러오지 못했어요</h3>
+      <p class="muted">한 번에 사진을 너무 많이 고르면 휴대폰이 사진을 넘겨주다가 앱이 다시 시작될 수 있어요.</p>
+      <p class="muted">한 번에 <b>${MAX_PER_PICK}장 이하</b>로 나눠서 골라주세요. 편집 화면의 <b>＋</b>로 계속 추가할 수 있어요.</p>
+      <div class="modal-actions"><button class="btn primary" data-a="ok">알겠어요</button></div>`, 'small');
+    m.el.querySelector('[data-a]').onclick = m.close;
+  }
+}
 let pickTimeout;
 function pickFiles(target) {
   pickTarget = target;
   const input = $('#file-input');
   input.value = '';
   waitingPick = true;
+  try { sessionStorage.setItem(PICK_FLAG, String(Date.now())); } catch {}
   input.click();
 }
 
@@ -295,6 +341,7 @@ function onPickerReturn() {
   }, 400);
 }
 function endPickWait() {
+  clearPickFlag();
   if (!waitingPick) return;
   waitingPick = false;
   clearTimeout(pickTimeout);
@@ -320,13 +367,14 @@ async function importFromDrive() {
     return;
   }
   try {
-    const files = await drive.pickFromDrive((i, n) => loading(`드라이브에서 받는 중 ${i + 1} / ${n}`));
+    const files = await drive.pickFromDrive((i, n) => loading(`드라이브에서 받는 중 ${i + 1} / ${n}`), MAX_PER_PICK);
     loading(false);
     if (!files.length) return;
     const n = await addFiles(files);
     await afterAdded(n);
   } catch (e) {
     loading(false);
+    if (e.message === 'too-many') return tooManyModal(e.count);
     console.error(e);
     toast('구글 드라이브에 연결하지 못했어요: ' + e.message, 4000);
   }
@@ -639,6 +687,7 @@ function openAddSource() {
   const m = openModal(`
     <h3>사진 추가</h3>
     <div class="source-list">
+      <p class="muted">한 번에 최대 <b>${MAX_PER_PICK}장</b>까지 고를 수 있어요.</p>
       <button class="btn primary wide" data-a="device">이 기기에서 선택</button>
       <button class="btn outline wide" data-a="drive">구글 드라이브에서 가져오기</button>
     </div>
@@ -1052,15 +1101,19 @@ async function restore() {
 }
 
 function bind() {
+  $$('.js-max-pick').forEach((el) => (el.textContent = MAX_PER_PICK));
   buildSettingsForm();
 
   window.addEventListener('focus', onPickerReturn);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') onPickerReturn(); });
   $('#file-input').addEventListener('cancel', endPickWait); // 선택 창에서 취소
-  $('#loading-close').addEventListener('click', () => { waitingPick = false; clearTimeout(pickTimeout); loading(false); });
+  $('#loading-close').addEventListener('click', () => { waitingPick = false; clearTimeout(pickTimeout); clearPickFlag(); loading(false); });
   $('#file-input').addEventListener('change', async (e) => {
     waitingPick = false;
     clearTimeout(pickTimeout);
+    clearPickFlag();
+    loading(false);
+    if (!checkPickCount(e.target.files)) return;
     const n = await addFiles(e.target.files);
     if (pickTarget === 'editor' && state.view === 'editor') { renderEditor(); if (n) toast(`${n}장을 추가했어요`); }
     else await afterAdded(n);
@@ -1087,6 +1140,7 @@ function bind() {
     document.body.classList.remove('dragging');
     if (!['home', 'editor'].includes(state.view)) return;
     e.preventDefault();
+    if (!checkPickCount(e.dataTransfer.files)) return;
     const n = await addFiles(e.dataTransfer.files);
     if (state.view === 'editor') { renderEditor(); if (n) toast(`${n}장을 추가했어요`); }
     else await afterAdded(n);
@@ -1133,5 +1187,6 @@ function setupPwa() {
   setupPwa();
   drive.preload()?.catch(() => {});
   await restore();
+  checkCrashedPick();
   show('home');
 })();

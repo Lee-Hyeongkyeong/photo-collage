@@ -105,6 +105,8 @@ code { background: #f0ece4; padding: 1px 5px; border-radius: 5px; font-size: .92
 .resume strong { display: block; margin-bottom: 4px; }
 .resume .btn { flex: 1; }
 .install-hint { text-align: center; font-size: 13px; margin: 0; }
+.limit-badge { margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--primary); background: var(--primary-soft); border-radius: 999px; padding: 5px 12px; }
+.limit-hint { text-align: center; font-size: 13px; line-height: 1.55; margin: -8px 0 0; }
 
 /* ───── 설정 화면 ───── */
 #view-settings { min-height: 100dvh; padding-bottom: calc(80px + var(--safe-b)); }
